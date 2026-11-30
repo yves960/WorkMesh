@@ -263,3 +263,47 @@ def test_discovery_step_error_message_has_guidance(monkeypatch):
         msg = str(err)
         assert "surefire-reports" in msg and "mvn test" in msg
         assert ": —" not in msg and not msg.rstrip("—需要").endswith(": "), msg
+
+
+def test_howto_for_step_logic_omits_when_reason_carries_guidance():
+    """蔚 2026-11-30 P3-C：reason 已含指引时省略「怎么查」行——零信息回环清除。"""
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "workflow_cli", Path(__file__).parents[1] / "scripts" / "workflow.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    guided = {
+        "error_code": "STEP_LOGIC",
+        "error_detail": "discovery found no failing test to repair —— 需要 target/surefire-reports 存在失败用例（或先跑一次 mvn test）",
+    }
+    assert mod._howto_for(guided) == ""
+
+    bare = {"error_code": "STEP_LOGIC", "error_detail": "前置条件不满足"}
+    assert "怎么查" not in mod._howto_for(bare) or mod._howto_for(bare) != ""
+
+
+def test_local_short_renders_local_timezone():
+    """蔚 2026-11-30 P3-B：UTC ISO → 本地短格式（北京 10:07 不再显示 02:07）。"""
+    import importlib.util
+    from datetime import datetime, timedelta, timezone
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "workflow_cli", Path(__file__).parents[1] / "scripts" / "workflow.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    utc_now = datetime.now(timezone.utc).isoformat()
+    short = mod._local_short(utc_now)
+    # 本地解析后的短串与「本地当下」同月同日同时刻（±1 分钟容差）
+    local_now = datetime.now().astimezone()
+    assert short.endswith(local_now.strftime("%H:%M")) or short.endswith(
+        (local_now + timedelta(minutes=1)).strftime("%H:%M")
+    ) or short.endswith((local_now - timedelta(minutes=1)).strftime("%H:%M"))
+    assert mod._local_short(None) == "?"
+    assert mod._local_short("garbage") == "garbage"

@@ -108,6 +108,13 @@ def _howto_for(step: dict) -> str:
             "loop 可执行缺失——设 AICP_LOOP_EXECUTABLE 指向有效 loop 路径"
             "（preflight 同口径：PATH 找 loop，或 brew install maven / loop run --maven 指定）"
         )
+    # 蔚 2026-11-30 P3-C：STEP_LOGIC 的通用话术是零信息回环——reason 行（StepError
+    # 人话）已含对症指引时省略「怎么查」行。N4 的 discovery 指引句（需要 target/
+    # surefire-reports…或先跑一次 mvn test）与 StepError 自带修法皆属此类。
+    if (step.get("error_code") or "") == "STEP_LOGIC":
+        detail = _humanize_detail(step.get("error_detail") or step.get("error"))
+        if any(marker in detail for marker in ("需要", "或先", "先跑", "建议", "设 ")):
+            return ""
     return HOWTO.get(step.get("error_code") or "?", "看 error/error_detail 与上游服务日志")
 
 
@@ -130,9 +137,36 @@ def _render_status_summary(body: dict) -> None:
             status = s.get("http_status")
             suffix = f" {status}" if status else ""
             print(f"      └ 原因 [{code}{suffix}]: {_humanize_detail(s.get('error_detail') or s.get('error'))}")
-            print(f"      └ 怎么查: {_howto_for(s)}")
+            howto = _howto_for(s)
+            if howto:
+                print(f"      └ 怎么查: {howto}")
     if body.get("status") == "WAITING_FOR_APPROVAL":
+        # 蔚 2026-11-30 P3-A：闸门透出置信度/来源——discovery 降级 0.7（txt-only、
+        # 可能 mock 喂的）时人不能盲批。context.discovery 已随 to_dict 出仓，此处
+        # 默认补一行审批依据（对全部工作流通用，优于 yaml plan_template 占位）。
+        disc = ((body.get("context") or {}).get("discovery") or {})
+        if disc:
+            conf = disc.get("discovery_confidence")
+            summary = [ln for ln in str(disc.get("failure_summary") or "").splitlines() if ln.strip()]
+            note = f" · {summary[0][:80]}" if summary else ""
+            print(f"⏸ 审批依据：置信度 {conf}{note}")
         print("⏸ 等待审批：workflow.py approve <execution_id> --decision approve --reason '...'")
+
+
+def _local_short(iso: str | None) -> str:
+    """蔚 2026-11-30 P3-B：UTC ISO 原始串（+00:00 带微秒）对人眼不友好——
+    北京 10:07 显示成 02:07。本地时区短格式；--json 路径早退保留全量原始值。"""
+    if not iso:
+        return "?"
+    try:
+        from datetime import datetime, timezone
+
+        parsed = datetime.fromisoformat(str(iso))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone().strftime("%m-%d %H:%M")
+    except (ValueError, TypeError):
+        return str(iso)
 
 
 def cmd_list(args: argparse.Namespace) -> int:
@@ -145,7 +179,7 @@ def cmd_list(args: argparse.Namespace) -> int:
             if latest:
                 print(
                     f"{str(wf.get('name', '?')):<18}"
-                    f" 最近: {latest.get('execution_id')} · {latest.get('status')} · {latest.get('updated_at')}"
+                    f" 最近: {latest.get('execution_id')} · {latest.get('status')} · {_local_short(latest.get('updated_at'))}"
                 )
             else:
                 print(f"{str(wf.get('name', '?')):<18} 最近: 无执行记录")
