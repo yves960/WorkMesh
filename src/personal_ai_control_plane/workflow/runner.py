@@ -311,6 +311,14 @@ async def run_workflow(instance: WorkflowInstance) -> WorkflowInstance:
                 continue  # optional failure: keep going
             transition(instance, WorkflowStatus.FAILED)
             persist_instance(instance)
+            # 蔚 2026-12-06 P3-A''：失败路径终态回执——notify 步先落回执再补刀其余
+            _run_terminal_notify(
+                instance,
+                defn,
+                terminal_status="FAILED",
+                reason=result.error_detail or result.error or "",
+                failed_id=step_def.id,
+            )
             for rest in instance.step_results[index + 1 :]:
                 if rest.status == StepStatus.PENDING:
                     _mark(instance, rest, StepStatus.SKIPPED)
@@ -329,12 +337,57 @@ async def run_workflow(instance: WorkflowInstance) -> WorkflowInstance:
     return instance
 
 
+def _run_terminal_notify(
+    instance: WorkflowInstance,
+    defn: Any,
+    terminal_status: str,
+    reason: str,
+    failed_id: str | None = None,
+) -> None:
+    """蔚 2026-12-06 P3-A''：终态回执——notify 步在失败/取消路径也执行（直接落
+    回执输出），不再被 blanket-SKIP。放行人收 FAILED/CANCELLED + 原因首行，
+    不必自己轮询 status（「放行后失联」三连之首）。旧 notify 行成为历史诚实保留。
+    """
+    reason_first = str(reason or "").splitlines()[0][:120] if reason else ""
+    icon = "❌" if terminal_status == "FAILED" else "🚫"
+    head = f"{icon} Workflow {instance.workflow_name} {terminal_status}"
+    if failed_id is not None:
+        head += f"（失败步 {failed_id}）"
+    for j, step_def in enumerate(defn.steps):
+        if step_def.type != "notify":
+            continue
+        sr = instance.step_results[j]
+        if sr.status != StepStatus.PENDING:
+            continue
+        sr.started_at = sr.started_at or time.time()
+        sr.duration_ms = 0
+        sr.outputs = {
+            "receipt": head,
+            "reason_first_line": reason_first,
+            "channel": (step_def.inputs or {}).get("channel", "feishu"),
+            "template_source": "on-failure",
+        }
+        _mark(instance, sr, StepStatus.DONE)
+    persist_instance(instance)
+
+
 # ---------------------------------------------------------------------------
 # 审批闸门 API（routes 与 tests 共用，单一来源）
 # ---------------------------------------------------------------------------
 
 def skip_pending_steps(instance: WorkflowInstance) -> None:
-    """剩余 PENDING 步置 SKIPPED（WAITING 被 reject/cancel 时 runner 任务已停，调用方补刀）。"""
+    """剩余 PENDING 步置 SKIPPED（WAITING 被 reject/cancel 时 runner 任务已停，调用方补刀）。
+
+    蔚 2026-12-06 P3-A''：取消路径先给 notify 步终态回执（CANCELLED + 取消理由，
+    context.cancel_reason）——回执先于补刀，notify 不再被静默 SKIP。
+    """
+    try:
+        defn = load_workflow(instance.workflow_name)
+    except Exception:  # noqa: BLE001
+        defn = None
+    if defn is not None:
+        reason = str(instance.context.get("cancel_reason") or "")
+        _run_terminal_notify(instance, defn, terminal_status="CANCELLED", reason=reason)
     for sr in instance.step_results:
         if sr.status is StepStatus.PENDING:
             sr.status = StepStatus.SKIPPED

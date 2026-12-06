@@ -132,6 +132,11 @@ def _render_status_summary(body: dict) -> None:
         if s.get("duration_ms") is not None:
             line += f" · {s['duration_ms']}ms"
         print(line)
+        # 蔚 2026-12-06 P3-A''：notify 终态回执随步骤行可见（回执 + 原因首行）——
+        # 放行人在 status 里直接看到「放行后发生了什么」，不必翻 --json
+        outputs = s.get("outputs") or {}
+        if s.get("status") == "DONE" and outputs.get("receipt"):
+            print(f"      └ 回执：{outputs['receipt']} · {outputs.get('reason_first_line', '')}")
         if s.get("status") == "FAILED":
             code = s.get("error_code") or "?"
             status = s.get("http_status")
@@ -150,6 +155,11 @@ def _render_status_summary(body: dict) -> None:
             summary = [ln for ln in str(disc.get("failure_summary") or "").splitlines() if ln.strip()]
             note = f" · {summary[0][:80]}" if summary else ""
             print(f"⏸ 审批依据：置信度 {conf}{note}")
+        # 蔚 2026-12-06 P3-B''：闸门口复现 preflight 警告——start 说「放行后必失败」，
+        # 闸门处不能失忆（审批人 ≠ start 人 = 盲放必败局）；context 随实例走
+        warning = (body.get("context") or {}).get("preflight_warning")
+        if warning:
+            print(f"⚠ 闸门预警：{warning}")
         print("⏸ 等待审批：workflow.py approve <execution_id> --decision approve --reason '...'")
 
 
@@ -167,6 +177,25 @@ def _local_short(iso: str | None) -> str:
         return parsed.astimezone().strftime("%m-%d %H:%M")
     except (ValueError, TypeError):
         return str(iso)
+
+
+def cmd_history(args: argparse.Namespace) -> int:
+    # 蔚 2026-12-06 P3-C''：执行历史可见化——此前只有 latest_run 一笔，旧执行必须
+    # 已知 execution_id 才能查。历史行复用 _local_short 本地短时间。
+    path = f"/api/v1/workflows/{args.workflow_name}/executions"
+    if args.json:
+        return _request("GET", path)
+    body, code = _fetch("GET", path)
+    if code == 0:
+        executions = body.get("executions", [])
+        if not executions:
+            print(f"[workflow] {args.workflow_name} 无执行记录")
+            return 0
+        for ex in executions:
+            print(
+                f"{ex.get('execution_id')} · {ex.get('status')} · {_local_short(ex.get('updated_at'))}"
+            )
+    return code
 
 
 def cmd_list(args: argparse.Namespace) -> int:
@@ -233,6 +262,10 @@ def cmd_approve(args: argparse.Namespace) -> int:
         # 蔚 2026-11-08 N3：approve 摘要化——P3-2 只覆盖了 start/status，
         # approve 回 4KB 全量 JSON 刷屏是漏网之鱼；与 start/status 同款三行
         print(f"{body.get('execution_id')} · {body.get('status')} · 已记录决策 {args.decision}")
+        # 蔚 2026-12-06 P3-B''：approve 输出复现闸门预警（与 status 同口径）
+        approve_warning = (body.get("context") or {}).get("preflight_warning")
+        if approve_warning:
+            print(f"⚠ 闸门预警：{approve_warning}")
         if body.get("warning"):
             print(f"  ⚠ {body['warning']}")
         if args.decision == "approve":
@@ -294,6 +327,11 @@ def cmd_lint(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="workflow", description="WorkMesh Workflow CLI")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("history", help="列出工作流的全部执行历史（DB 全量按名过滤）")
+    p.add_argument("workflow_name")
+    p.add_argument("--json", action="store_true", help="全量 JSON 输出")
+    p.set_defaults(func=cmd_history)
 
     p = sub.add_parser("list", help="列出全部工作流定义 + 最近执行摘要")
     p.add_argument("--json", action="store_true", help="全量 JSON 输出")

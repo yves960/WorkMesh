@@ -179,6 +179,13 @@ async def workflow_start(payload: WorkflowStartRequest) -> dict[str, Any]:
         # N1 终态重开说明（一行）：谁被取代、为何能重开
         instance.context["restarted_from"] = restarted_from
 
+    # 蔚 2026-12-06 P3-B''：闸门口复现 preflight 警告——此前 start 算完即弃只进
+    # 响应，审批人在闸门只见置信度不见必败预警（审批人 ≠ start 人 = 盲放必败
+    # 局，真机实证放行 wf-20261206-425446 三秒后必败）。落 instance.context
+    # 随实例走，gate 的 status/approve 渲染同口径复现（含 AICP_LOOP_EXECUTABLE 提示）。
+    if preflight is not None:
+        instance.context["preflight_warning"] = preflight
+
     persist_instance(instance)
     _spawn(instance)
     data = instance.to_dict()
@@ -269,6 +276,33 @@ async def workflow_list() -> dict[str, Any]:
             }
             for defn in definitions
         ]
+    }
+
+
+@router.get("/api/v1/workflows/{name}/executions", operation_id="workflow_list_executions")
+async def workflow_list_executions(name: str) -> dict[str, Any]:
+    # 蔚 2026-12-06 P3-C''：执行历史可见化——此前路由清单实证六端点无 executions
+    # 列表（只有 latest_run 一笔），旧执行必须已知 execution_id 才能查。
+    # DB 全量按名过滤——跨进程标本（蔚留的三笔终态实例）也在册。
+    _ = load_workflow(name)  # 未知工作流 → 404
+    init_db()
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT execution_id, status, started_at, updated_at FROM workflow_runs"
+            " WHERE workflow_name = ? ORDER BY updated_at DESC",
+            (name,),
+        ).fetchall()
+    return {
+        "workflow": name,
+        "executions": [
+            {
+                "execution_id": row["execution_id"],
+                "status": row["status"],
+                "started_at": row["started_at"],
+                "updated_at": row["updated_at"],
+            }
+            for row in rows
+        ],
     }
 
 

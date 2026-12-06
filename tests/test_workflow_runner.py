@@ -87,8 +87,14 @@ def test_step_failure_fails_instance_and_skips_rest(wf_env):  # noqa: F811
 
     assert instance.status is WorkflowStatus.FAILED
     statuses = [sr.status for sr in instance.step_results]
-    assert statuses == [StepStatus.DONE, StepStatus.FAILED] + [StepStatus.SKIPPED] * 6
+    # 蔚 2026-12-06 P3-A'' 新契约：notify 步（末位）在失败路径落终态回执 DONE——
+    # 不再被 blanket-SKIP；其余非 notify 步照旧 SKIPPED
+    assert statuses == [StepStatus.DONE, StepStatus.FAILED] + [StepStatus.SKIPPED] * 5 + [StepStatus.DONE]
     assert instance.step_results[1].error and "KB is down" in instance.step_results[1].error
+    notify_sr = instance.step_results[7]
+    assert notify_sr.outputs is not None
+    assert "FAILED" in notify_sr.outputs["receipt"]
+    assert "KB is down" in notify_sr.outputs["reason_first_line"]
 
 
 def test_step_timeout_fails_instance(wf_env):  # noqa: F811
@@ -119,7 +125,11 @@ steps:
 
     assert instance.status is WorkflowStatus.FAILED
     assert "timed out" in (instance.step_results[0].error or "")
-    assert instance.step_results[1].status is StepStatus.SKIPPED
+    # 蔚 2026-12-06 P3-A'' 新契约：notify 步落终态回执 DONE（含失败步原因首行）
+    assert instance.step_results[1].status is StepStatus.DONE
+    notify_out = instance.step_results[1].outputs or {}
+    assert "FAILED" in notify_out.get("receipt", "")
+    assert "timed out" in notify_out.get("reason_first_line", "")
 
 
 def test_optional_failure_does_not_fail_instance(wf_env):  # noqa: F811
