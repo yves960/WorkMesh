@@ -123,9 +123,19 @@ def _render_status_summary(body: dict) -> None:
     steps = body.get("step_results") or []
     non_pending = [s for s in steps if s.get("status") != "PENDING"]
     marks = {"DONE": "✓", "FAILED": "✗", "SKIPPED": "－", "RUNNING": "▶"}
+    # 蔚 2026-12-12 N3：终态拆计——SKIPPED 计入「推进」给全跑完假象（FAILED
+    # run 4✓1✗3－却显示「已推进 8/8」）；非终态维持「已推进 N/M」口径
+    status_value = str(body.get("status") or "")
+    if status_value in ("COMPLETED", "FAILED", "CANCELLED", "REJECTED"):
+        done_n = sum(1 for s in non_pending if s.get("status") == "DONE")
+        failed_n = sum(1 for s in non_pending if s.get("status") == "FAILED")
+        skipped_n = sum(1 for s in non_pending if s.get("status") == "SKIPPED")
+        progress = f"已结 {len(non_pending)}/{len(steps)}（✓{done_n} ✗{failed_n} －{skipped_n}）"
+    else:
+        progress = f"已推进 {len(non_pending)}/{len(steps)} 步"
     print(
         f"{body.get('execution_id')} · {body.get('status')} ·"
-        f" 当前步 {body.get('current_step') or '-'} · 已推进 {len(non_pending)}/{len(steps)} 步"
+        f" 当前步 {body.get('current_step') or '-'} · {progress}"
     )
     for s in non_pending:
         line = f"  {marks.get(s.get('status'), '?')} {str(s.get('step_id')):<14} {s.get('status')}"

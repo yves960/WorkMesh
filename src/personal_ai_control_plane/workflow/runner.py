@@ -375,19 +375,25 @@ def _run_terminal_notify(
 # 审批闸门 API（routes 与 tests 共用，单一来源）
 # ---------------------------------------------------------------------------
 
-def skip_pending_steps(instance: WorkflowInstance) -> None:
+def skip_pending_steps(
+    instance: WorkflowInstance,
+    terminal_status: str = "CANCELLED",
+    reason: str | None = None,
+) -> None:
     """剩余 PENDING 步置 SKIPPED（WAITING 被 reject/cancel 时 runner 任务已停，调用方补刀）。
 
-    蔚 2026-12-06 P3-A''：取消路径先给 notify 步终态回执（CANCELLED + 取消理由，
-    context.cancel_reason）——回执先于补刀，notify 不再被静默 SKIP。
+    蔚 2026-12-06 P3-A''：取消路径先给 notify 步终态回执——回执先于补刀。
+    蔚 2026-12-12 N2：回执终态由调用方传入——reject 借道时曾写死 CANCELLED
+    且只读 context.cancel_reason（reject 时该键不存在，真原因在
+    context.approval.reason；实例终态 REJECTED 回执却谎报 CANCELLED·原因空）。
     """
     try:
         defn = load_workflow(instance.workflow_name)
     except Exception:  # noqa: BLE001
         defn = None
     if defn is not None:
-        reason = str(instance.context.get("cancel_reason") or "")
-        _run_terminal_notify(instance, defn, terminal_status="CANCELLED", reason=reason)
+        actual_reason = reason if reason is not None else str(instance.context.get("cancel_reason") or "")
+        _run_terminal_notify(instance, defn, terminal_status=terminal_status, reason=actual_reason)
     for sr in instance.step_results:
         if sr.status is StepStatus.PENDING:
             sr.status = StepStatus.SKIPPED
@@ -412,7 +418,9 @@ def record_approval(instance: WorkflowInstance, decision: str, reason: str | Non
     }
     if decision == "reject":
         transition(instance, WorkflowStatus.REJECTED)
-        skip_pending_steps(instance)
+        # 蔚 2026-12-12 N2：reject 的终态回执——REJECTED + 拒绝理由（approval
+        # context 已在上方写入，真原因在此而非 cancel_reason）
+        skip_pending_steps(instance, terminal_status="REJECTED", reason=str(reason or ""))
         return False
 
     defn = load_workflow(instance.workflow_name)

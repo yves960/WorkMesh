@@ -284,7 +284,10 @@ async def workflow_list_executions(name: str) -> dict[str, Any]:
     # 蔚 2026-12-06 P3-C''：执行历史可见化——此前路由清单实证六端点无 executions
     # 列表（只有 latest_run 一笔），旧执行必须已知 execution_id 才能查。
     # DB 全量按名过滤——跨进程标本（蔚留的三笔终态实例）也在册。
-    _ = load_workflow(name)  # 未知工作流 → 404
+    # 蔚 2026-12-12 N1：未知工作流 500→404 对症化——原裸调 load_workflow 的
+    # FileNotFoundError 直穿 500（注释写「→ 404」实无 try/except）。拍板口径
+    # DB 优先：历史不依赖定义存活——有行即返（YAML 已删的存量史照查，躲开
+    # loader 进程内 cache 的假象返回）；无行且定义缺失才 404，与 show 一致。
     init_db()
     with connect() as conn:
         rows = conn.execute(
@@ -292,6 +295,16 @@ async def workflow_list_executions(name: str) -> dict[str, Any]:
             " WHERE workflow_name = ? ORDER BY updated_at DESC",
             (name,),
         ).fetchall()
+    if not rows:
+        try:
+            _ = load_workflow(name)  # 有定义无史 → 空列表正常返回
+        except FileNotFoundError as exc:
+            raise HTTPException(
+                status_code=404,
+                detail=f"{exc}（YAML 已删但 DB 存量可直查 workflow_runs 表）",
+            ) from exc
+        except WorkflowLoadError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {
         "workflow": name,
         "executions": [

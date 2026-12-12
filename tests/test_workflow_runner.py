@@ -317,3 +317,55 @@ def test_local_short_renders_local_timezone():
     ) or short.endswith((local_now - timedelta(minutes=1)).strftime("%H:%M"))
     assert mod._local_short(None) == "?"
     assert mod._local_short("garbage") == "garbage"
+
+
+def test_reject_receipt_terminal_status_and_reason(wf_env):  # noqa: F811
+    """蔚 2026-12-12 N2：REJECT 路径回执终态锁——此前 reject 借道
+    skip_pending_steps 被写死 CANCELLED 且读 cancel_reason（不存在），真原因
+    在 approval.reason——回执应 REJECTED + 拒绝理由首行。"""
+    instance = _run("java-ut-repair", trigger_for(wf_env["project"]))
+    assert instance.status is WorkflowStatus.WAITING_FOR_APPROVAL
+    resume = record_approval(instance, "reject", "预算不足，本版本先不做")
+    assert resume is False
+    assert instance.status is WorkflowStatus.REJECTED
+    notify_out = instance.step_results[7].outputs or {}
+    assert "REJECTED" in notify_out.get("receipt", "")
+    assert "预算不足" in notify_out.get("reason_first_line", "")
+
+
+def test_status_first_line_terminal_split():  # noqa: F811
+    """蔚 2026-12-12 N3：终态首行拆计——SKIPPED 不再冒充推进（FAILED 4✓1✗3－
+    显示「已推进 8/8」的全跑完假象）；非终态维持「已推进 N/M」。"""
+    import contextlib
+    import importlib.util
+    import io
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "workflow_cli_render", Path(__file__).parents[1] / "scripts" / "workflow.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    steps = (
+        [{"status": "DONE", "step_id": f"s{i}"} for i in range(4)]
+        + [{"status": "FAILED", "step_id": "s4"}]
+        + [{"status": "SKIPPED", "step_id": f"s{i}"} for i in range(5, 8)]
+    )
+    body = {
+        "execution_id": "wf-test",
+        "status": "FAILED",
+        "current_step": "s4",
+        "step_results": steps,
+    }
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        mod._render_status_summary(body)
+    assert "已结 8/8（✓4 ✗1 －3）" in buf.getvalue()
+
+    body_running = {**body, "status": "RUNNING"}
+    buf2 = io.StringIO()
+    with contextlib.redirect_stdout(buf2):
+        mod._render_status_summary(body_running)
+    assert "已推进" in buf2.getvalue()
+    assert "已结" not in buf2.getvalue()
