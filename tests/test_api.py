@@ -22,4 +22,5 @@ def test_workflow_history_unknown_flow_404():
     assert resp.status_code == 404
     detail = resp.json()["detail"]
     assert "no-such-flow-xyz" in detail
-    assert "YAML 已删" in detail
+    assert "未找到工作流" in detail
+    assert "已删" not in detail

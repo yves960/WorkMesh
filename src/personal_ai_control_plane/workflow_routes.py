@@ -299,9 +299,11 @@ async def workflow_list_executions(name: str) -> dict[str, Any]:
         try:
             _ = load_workflow(name)  # 有定义无史 → 空列表正常返回
         except FileNotFoundError as exc:
+            # 蔚 2026-12-18 N2'：无行无 YAML = 从未存在——「已删」暗示是误导
+            # （已删且有行的场景在 DB 优先分支早就返行，到不了这里）；中性话术
             raise HTTPException(
                 status_code=404,
-                detail=f"{exc}（YAML 已删但 DB 存量可直查 workflow_runs 表）",
+                detail=f"未找到工作流 {name}（无定义且无执行记录）",
             ) from exc
         except WorkflowLoadError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

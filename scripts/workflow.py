@@ -146,7 +146,10 @@ def _render_status_summary(body: dict) -> None:
         # 放行人在 status 里直接看到「放行后发生了什么」，不必翻 --json
         outputs = s.get("outputs") or {}
         if s.get("status") == "DONE" and outputs.get("receipt"):
-            print(f"      └ 回执：{outputs['receipt']} · {outputs.get('reason_first_line', '')}")
+            # 蔚 2026-12-18 N3'：空理由省略「 · 」分隔符——行尾悬空中点纯渲染
+            # 瑕疵（JSON 本体不动，reason_first_line 空串照落）
+            reason = str(outputs.get("reason_first_line") or "")
+            print(f"      └ 回执：{outputs['receipt']} · {reason}" if reason else f"      └ 回执：{outputs['receipt']}")
         if s.get("status") == "FAILED":
             code = s.get("error_code") or "?"
             status = s.get("http_status")
@@ -259,6 +262,27 @@ def cmd_status(args: argparse.Namespace) -> int:
     body, code = _fetch("GET", f"/api/v1/workflow/{args.execution_id}")
     if code == 0:
         _render_status_summary(body)
+        return code
+    # 蔚 2026-12-18 N1'：工作流名误喂 status 的回落——history/list/show 都吃
+    # 工作流名，status 只吃 execution_id；报错「run not found: <名>」误导为
+    # 「工作流不存在」。非 wf- 执行号形态且未命中时，按工作流名取最新执行
+    # （DB updated_at DESC）续查；无执行则指路话术。
+    if not args.execution_id.startswith("wf-"):
+        hist, hist_code = _fetch("GET", f"/api/v1/workflows/{args.execution_id}/executions")
+        executions = []
+        if hist_code == 0 and isinstance(hist, dict):
+            executions = hist.get("executions") or []
+        if executions:
+            latest = str(executions[0].get("execution_id") or "")
+            if latest:
+                print(f"[workflow] {args.execution_id} 非执行号——按工作流名取最新执行 {latest}")
+                body2, code2 = _fetch("GET", f"/api/v1/workflow/{latest}")
+                if code2 == 0:
+                    _render_status_summary(body2)
+                return code2
+        eprint(f"[workflow] execution_id 未找到：{args.execution_id}（不是执行号，也不是有执行的工作流）")
+        eprint("        用 workflow.py history <工作流名> 查最近执行，或 status <wf-执行号>")
+        return code if code != 0 else 1
     return code
 
 
